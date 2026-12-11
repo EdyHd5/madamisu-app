@@ -62,6 +62,11 @@ button:disabled{opacity:.35;cursor:default}
 .zbtn button{width:44px;height:44px;display:grid;place-items:center;color:var(--ink)}
 .zbtn button+button{border-top:.5px solid var(--sep)}
 .zbtn button:active{background:var(--fill)}
+[hidden]{display:none!important}
+.ubtn{position:absolute;left:10px;bottom:12px;z-index:2;background:var(--pop);border-radius:9px;box-shadow:0 1px 6px rgba(0,0,0,.25);overflow:hidden}
+.ubtn button{width:44px;height:44px;display:grid;place-items:center;color:var(--ink)}
+.ubtn button:active{background:var(--fill)}
+.ubtn button:disabled{opacity:.3}
 
 /* タブバー */
 .tabs{flex:none;display:flex;background:var(--bar);border-top:.5px solid var(--sep);padding-bottom:env(safe-area-inset-bottom);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px)}
@@ -445,11 +450,11 @@ async function resume(id){
 
 // ===== 盤面 =====
 function board(){
- $('app').classList.add('boardmode');wake(true);
+ $('app').classList.add('boardmode');wake(true);if(UNDO.rid!==R.id)undoReset();
  $('app').innerHTML=`<div class="nav"><button class="nb" data-go="home" aria-label="ホームへ">${ic('back')}</button>
   <div class="mid"><b>${esc(R.title)}</b><button id="mebtn" aria-label="表示する席">${esc(seatName(ME))}の画面${ic('down')}</button></div>
   <div class="r"><button class="nb" id="netbtn" hidden aria-label="オンライン">${ic('people')}<span class="bd" hidden></span></button><button class="nb off" id="bgmbtn" aria-label="BGM">${ic('music')}<span class="bd" hidden>!</span></button><button class="nb" id="tmr" aria-label="タイマー">${ic('timer')}</button></div></div>
- <div id="vp"><div id="world"></div><div class="zoomlbl" id="zl"></div><div class="zbtn"><button data-t="in" aria-label="拡大">${ic('plus')}</button><button data-t="out" aria-label="縮小">${ic('minus')}</button></div></div>
+ <div id="vp"><div id="world"></div><div class="ubtn"><button id="undobtn" aria-label="1つ戻る"${UNDO.stack.length?'':' disabled'}>${ic('undo')}</button></div><div class="zoomlbl" id="zl"></div><div class="zbtn"><button data-t="in" aria-label="拡大">${ic('plus')}</button><button data-t="out" aria-label="縮小">${ic('minus')}</button></div></div>
  <nav class="tabs">
   <button class="tab" data-t="fit">${ic('fit')}全体</button>
   <button class="tab" data-t="list">${ic('list')}一覧</button>
@@ -495,7 +500,7 @@ function setupGestures(){
  const vp=$('vp');const pts=new Map();let g=null,lastTap=null;
  const rel=e=>{const r=vp.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top}};
  vp.addEventListener('pointerdown',e=>{
-  if(e.target.closest('.zbtn'))return;
+  if(e.target.closest('.zbtn,.ubtn'))return;
   // 新しく画面に触れた最初の指なら、取りこぼした古い指の記録を捨てる（残っていると1本指でもピンチ扱いになる）
   if(e.isPrimary||!e.pointerType||e.pointerType==='mouse'){pts.clear();clearTimeout(g?.lp);g=null}
   try{vp.setPointerCapture(e.pointerId)}catch(_){}const p=rel(e);pts.set(e.pointerId,p);
@@ -552,7 +557,26 @@ function setupGestures(){
  vp.addEventListener('wheel',e=>{e.preventDefault();const p=rel(e);zoomAt(p.x,p.y,view.s*Math.exp(-e.deltaY*0.0015))},{passive:false});
 }
 function overHand(e){const hb=$('handbtn');if(!hb)return false;const r=hb.getBoundingClientRect(),m=16;return e.clientX>=r.left-m&&e.clientX<=r.right+m&&e.clientY>=r.top-m&&e.clientY<=r.bottom+m}
-function changed(){save();netChanged()}
+function changed(){undoRecord();save();netChanged()}
+// ===== 1つ戻る =====
+// 自分がした変更だけを、変える前に戻す（ほかの人がした変更は戻さない）。BGMとタイマーは対象外。
+const UNDO={stack:[],base:null,busy:false,rid:null};
+const noBgm=v=>{if(v==null)return v;const x=JSON.parse(v);delete x.bgm;return JSON.stringify(x)};
+function undoReset(){UNDO.stack=[];UNDO.base=R?parts():null;UNDO.rid=R?.id;updUndo()}
+function undoRecord(){if(!R)return;const now=parts(),b=UNDO.base;UNDO.base=now;if(!b||UNDO.busy)return;
+ const prev={};now.forEach((v,k)=>{const o=b.get(k);if(o===v)return;if(k==='m'&&noBgm(o)===noBgm(v))return;prev[k]=o??null});
+ b.forEach((v,k)=>{if(!now.has(k))prev[k]=v});
+ if(!Object.keys(prev).length)return;
+ const last=UNDO.stack[UNDO.stack.length-1],t=Date.now();
+ if(last&&t-last.at<60){for(const k in prev)if(!(k in last.prev))last.prev[k]=prev[k];last.at=t}
+ else{UNDO.stack.push({prev,at:t});if(UNDO.stack.length>50)UNDO.stack.shift()}
+ updUndo()}
+function undo(){const e=UNDO.stack.pop();if(!e){toast('戻せる操作がありません');return}
+ for(const [k,v] of Object.entries(e.prev)){if(v==null){delPart(k);continue}const x=JSON.parse(v);if(k==='m')x.bgm=R.bgm||null;setPart(k,x)}
+ if(NET.order){sortObjs(R.objs,NET.order);NET.order=null}
+ UNDO.busy=true;changed();UNDO.busy=false;
+ drawWorld();updHand();if(sheet)closeAll();updUndo();toast('1つ前に戻しました')}
+function updUndo(){const b=$('undobtn');if(b)b.disabled=!UNDO.stack.length}
 
 // ===== カード操作（ココフォリアのメニューと同じ） =====
 function act(o,a){
@@ -754,15 +778,18 @@ function fromParts(pv){const st={objs:[],decks:[],chars:[]};let order=null;
   else if(k[0]==='o')st.objs.push(x);else if(k[0]==='d')st.decks.push(x);else if(k[0]==='c')st.chars[+k.slice(2)]=x}
  st.chars=st.chars.filter(Boolean);if(order)sortObjs(st.objs,order);return st}
 function sortObjs(a,order){const ix=new Map(order.map((id,i)=>[id,i]));a.sort((p,q)=>(ix.get(p.id)??1e9)-(ix.get(q.id)??1e9))}
+// 部品を1つ盤面に当てはめる（サーバーから届いたときと、1つ戻すときに使う）
+function setPart(k,x){
+ if(k==='m'){Object.assign(R,x);return}
+ if(k==='x'){R.kind=x.kind;R.scenes=x.scenes;NET.order=x.order;return}
+ const [t,id]=[k[0],k.slice(2)];
+ if(t==='o'){const o=objById(id);if(o){for(const kk of Object.keys(o))if(!(kk in x))delete o[kk];Object.assign(o,x)}else R.objs.push(x)}
+ if(t==='d'){const d=deckById(id);if(d){for(const kk of Object.keys(d))if(!(kk in x))delete d[kk];Object.assign(d,x)}else R.decks.push(x)}
+ if(t==='c')R.chars[+id]=x}
+function delPart(k){const id=k.slice(2);if(k[0]==='o')R.objs=R.objs.filter(o=>o.id!==id);if(k[0]==='d')R.decks=R.decks.filter(d=>d.id!==id)}
 function applyOps(op){
- for(const [k,v] of Object.entries(op.put||{})){if(NET.last.get(k)===v)continue;const x=JSON.parse(v);NET.last.set(k,v);
-  if(k==='m'){Object.assign(R,x);continue}
-  if(k==='x'){R.kind=x.kind;R.scenes=x.scenes;NET.order=x.order;continue}
-  const [t,id]=[k[0],k.slice(2)];
-  if(t==='o'){const o=objById(id);if(o){for(const kk of Object.keys(o))if(!(kk in x))delete o[kk];Object.assign(o,x)}else R.objs.push(x)}
-  if(t==='d'){const d=deckById(id);if(d){for(const kk of Object.keys(d))if(!(kk in x))delete d[kk];Object.assign(d,x)}else R.decks.push(x)}
-  if(t==='c')R.chars[+id]=x}
- for(const k of op.del||[]){if(!NET.last.has(k))continue;NET.last.delete(k);const id=k.slice(2);if(k[0]==='o')R.objs=R.objs.filter(o=>o.id!==id);if(k[0]==='d')R.decks=R.decks.filter(d=>d.id!==id)}
+ for(const [k,v] of Object.entries(op.put||{})){if(NET.last.get(k)===v)continue;NET.last.set(k,v);UNDO.base?.set(k,v);setPart(k,JSON.parse(v))}
+ for(const k of op.del||[]){if(!NET.last.has(k))continue;NET.last.delete(k);UNDO.base?.delete(k);delPart(k)}
  refreshAfterRemote();
 }
 let refreshT=null;
@@ -813,7 +840,7 @@ async function startHost(pw){
   const [ps,ims,ts]=await within(Promise.all([ref.child('p').get(),ref.child('im').get(),ref.child('t').get()]),20000);
   if(NET.ref!==ref)return;
   Object.keys(ims.val()||{}).forEach(h=>NET.imgs.add(h));
-  if(resume&&ps.exists()){const st=fromParts(ps.val());Object.assign(R,st);if(ts.val())R.timer=ts.val();NET.last=parts();save();drawWorld();updHand();updTimer();syncBgm()}
+  if(resume&&ps.exists()){const st=fromParts(ps.val());Object.assign(R,st);if(ts.val())R.timer=ts.val();NET.last=parts();undoReset();save();drawWorld();updHand();updTimer();syncBgm()}
   else{const p={};parts().forEach((v,k)=>p[fk(k)]=v);NET.last=parts();await ref.update({p,t:R.timer,at:firebase.database.ServerValue.TIMESTAMP})}
   attach();syncImages();
  }catch(e){console.warn(e);if(NET.mode==='host'){stopNet()}toast('部屋を開けませんでした。もう一度試してください')}
@@ -874,6 +901,7 @@ document.addEventListener('click',e=>{
  if(d.m==='hedit'){homeEdit=!homeEdit;home();return}
  if(d.cancel!==undefined){pending=null;closeAll();return}
  if(d.m==='leave'){stopNet();R=null;closeAll();loadSaved().then(home);return}
+ if(t.id==='undobtn'){undo();return}
  if(t.id==='netbtn'){sheet={k:'online'};return renderSheet()}
  if(t.id==='joinbtn'){joinRoom($('jc').value,$('jp').value,$('jn').value.trim());return}
  if(d.go==='home'){sheet={k:'confirm',msg:NET.mode==='guest'?'部屋から出ますか？':'ホームに戻りますか？',sub:NET.mode==='guest'?'':NET.mode==='host'?'友達はそのまま遊べます。この部屋を開くと、またつながります。':'部屋の状態は保存されます。',ok:NET.mode==='guest'?'出る':'戻る',fn:async()=>{await loadSaved();home()}};return renderSheet()}
