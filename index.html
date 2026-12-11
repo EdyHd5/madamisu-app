@@ -440,7 +440,7 @@ async function resume(id){
  const r=saved.find(x=>x.id===id);if(!r)return;
  $('app').innerHTML=loading('部屋を開いています');
  BLOB=r.blob;await openZip(r.blob);R=JSON.parse(r.state);ME=R.seats[0].id;await openRoom(false);
- if(R.online){startHost(R.online.pw);toast('オンラインの部屋を開き直しました。入っていた人は自動でつながります')}
+ if(R.online){startHost(R.online.pw);toast('オンラインの部屋につなぎ直しました')}
 }
 
 // ===== 盤面 =====
@@ -646,15 +646,15 @@ function renderSheet(){
  if(s.k==='online'){
   const mem=membersList().map(x=>cell('disabled style="opacity:1"',{l:lic('person',x.host?'orange':'blue'),t:esc(x.name)+(x.host?'（部屋を作った人）':''),r:x.seat&&R.seats.some(q=>q.id===x.seat)?esc(seatName(x.seat)):'未選択',cls:'ind'})).join('');
   if(!NET.mode)h=ps('オンラインで遊ぶ',sec('',`<label class="cell fld"><span class="lab">パスワード</span><input id="hpw" autocomplete="off" value="${esc(R.online?.pw||'')}" placeholder="なし"></label>`,'部屋番号ができるので、パスワードと一緒に友達に送ってください。友達はホームの「部屋に入る」から入れます。')
-   +`<div class="sec"><button class="fill" data-m="hoststart">部屋を開く</button><div class="sf">遊んでいる間は、この端末でアプリを開いたままにしてください。</div></div>`);
-  else if(NET.mode==='host')h=ps('オンライン',sec('',`<div class="cell big"><small>部屋番号</small><b>${esc(NET.code)}</b><small>${NET.pw?`パスワード ${esc(NET.pw)}`:'パスワードなし'}</small></div>`,NET.status==='ok'?'友達が入れる状態です。':'つないでいます…')
+   +`<div class="sec"><button class="fill" data-m="hoststart">部屋を開く</button><div class="sf">部屋はサーバーに置かれます。あなたがアプリを閉じても、友達はそのまま遊べます。</div></div>`);
+  else if(NET.mode==='host')h=ps('オンライン',sec('',`<div class="cell big"><small>部屋番号</small><b>${esc(NET.code)}</b><small>${NET.pw?`パスワード ${esc(NET.pw)}`:'パスワードなし'}</small></div>`,(NET.status==='ok'?'友達が入れる状態です。':'つないでいます…')+(NET.up.n&&NET.up.done<NET.up.n?` 画像を送っています ${NET.up.done}/${NET.up.n}`:''))
    +sec('',cell('data-m="share"',{l:lic('share','blue'),t:'友達に送る',cls:'ind'})+cell('data-m="copy"',{l:lic('copy','gray'),t:'リンクをコピー',cls:'ind'}))
    +sec(`参加者 ${membersList().length}人`,mem)
    +sec('',cell('data-m="hoststop"',{t:'オンラインをやめる',cls:'red ctr'})));
-  else h=ps('オンライン',sec('',`<div class="cell big"><small>部屋番号</small><b>${esc(NET.code)}</b></div>`,(NET.status==='ok'?'つながっています。':'つなぎ直しています。部屋を作った人がアプリを開くと戻ります。')+(NET.need&&NET.got<NET.need?` 画像を受信中 ${NET.got}/${NET.need}`:''))
+  else h=ps('オンライン',sec('',`<div class="cell big"><small>部屋番号</small><b>${esc(NET.code)}</b></div>`,(NET.status==='ok'?'つながっています。':'つなぎ直しています。電波が戻ると自動でつながります。')+(NET.need&&NET.got<NET.need?` 画像を受信中 ${NET.got}/${NET.need}`:''))
    +sec(`参加者 ${membersList().length}人`,mem)
    +sec('',cell('data-m="leave"',{t:'部屋から出る',cls:'red ctr'})))}
- if(s.k==='pickseat'){const taken=new Set(membersList().filter(x=>x.id!==NET.peer?.id).map(x=>x.seat));
+ if(s.k==='pickseat'){const taken=new Set(membersList().filter(x=>x.id!==NET.uid).map(x=>x.seat));
   h=ps('席を選ぶ',sec('',R.seats.map(x=>cell(`data-pick="${x.id}"`,{t:esc(x.name),r:taken.has(x.id)?'使用中':''})).join(''),(NET.need&&NET.got<NET.need?`画像を受信中 ${NET.got}/${NET.need}。受信しながら遊べます。<br>`:'')+'あとから上の名前を押して変えられます。'),{r:''})}
  if(s.k==='seats')h=ps('席の名前',sec('',R.seats.map((x,i)=>`<label class="cell fld"><span class="lab">席${i+1}</span><input data-sn="${x.id}" value="${esc(x.name)}" aria-label="席${i+1}の名前"></label>`).join('')),{l:'<button class="nb" data-close>キャンセル</button>',r:'<button class="nb b" data-m="seatsave">保存</button>'});
  if(s.k==='setup'){const p=pending;
@@ -721,86 +721,116 @@ function updBgm(){const b=$('bgmbtn');if(!b)return;const on=R&&R.bgm&&R.bgm.play
 function setBgm(id,play){R.bgm={id,play};changed();syncBgm()}
 
 // ===== オンライン =====
-// ユドナリウムに倣い、サーバーに盤面を置かず端末どうしを直接つなぐ（PeerJS）。
-// 部屋を作った人（ホスト）の端末が盤面と画像を持ち、入った人へ配る。
-// 変更は「物ごと」に送り、受け取った側は上書きする（後から届いたほうが正）。
-const NET={mode:null,peer:null,conns:new Map(),conn:null,code:'',pw:'',name:'',last:new Map(),members:{},retry:null,lib:null,status:''};
-const PEER_PREFIX='madamisu-v1-';
-function loadPeerLib(){if(window.Peer)return Promise.resolve();if(NET.lib)return NET.lib;NET.lib=new Promise((ok,ng)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js';s.onload=ok;s.onerror=()=>{NET.lib=null;ng(new Error('lib'))};document.head.appendChild(s)});return NET.lib}
+// 盤面はサーバー（Firebase Realtime Database）に置き、入っている全員がそこを読み書きする。
+// 端末どうしを直接つながないので、回線の種類に左右されず、部屋を作った人が閉じても続けられる。
+// 盤面は部品（物・山札・キャラ・全体設定）に分け、変わった部品だけ書く（後から書いたほうが正）。
+// 置き場所は「部屋番号＋パスワード」から作った鍵なので、両方を知っている人だけが入れる。
+const FB_CFG={apiKey:'AIzaSyCIn4Yn7aDF-wmyhok3FCnpXUblUK4Cq7A',authDomain:'madamisu-bb165.firebaseapp.com',databaseURL:'https://madamisu-bb165-default-rtdb.asia-southeast1.firebasedatabase.app',projectId:'madamisu-bb165',appId:'1:551105857878:web:9e3256fc8285c0a64b6ef7'};
+const NET={mode:null,code:'',pw:'',name:'',uid:'',db:null,ref:null,last:new Map(),members:{},status:'',lib:null,offs:[],imgs:new Set(),up:{n:0,done:0},need:0,got:0,order:null,memInit:false};
+function loadLib(){if(window.firebase&&firebase.database)return Promise.resolve();if(NET.lib)return NET.lib;
+ const add=f=>new Promise((ok,ng)=>{const s=document.createElement('script');s.src='https://www.gstatic.com/firebasejs/10.12.2/'+f;s.onload=ok;s.onerror=ng;document.head.appendChild(s)});
+ NET.lib=add('firebase-app-compat.js').then(()=>Promise.all([add('firebase-auth-compat.js'),add('firebase-database-compat.js')])).catch(e=>{NET.lib=null;throw e});return NET.lib}
+async function fbReady(){await loadLib();if(!firebase.apps.length)firebase.initializeApp(FB_CFG);
+ const a=firebase.auth();await new Promise(ok=>{const u=a.onAuthStateChanged(()=>{u();ok()})});if(!a.currentUser)await a.signInAnonymously();
+ NET.uid=a.currentUser.uid;NET.db=firebase.database();NET.db.goOnline();return NET.db}
+const within=(p,ms)=>Promise.race([p,new Promise((_,ng)=>setTimeout(()=>ng(new Error('timeout')),ms))]);
+const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+const sha=async s=>hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)));
+const roomKey=async(code,pw)=>(await sha('madamisu|'+code+'|'+pw)).slice(0,40);
+const HK=new Map();async function hk(r){if(!HK.has(r))HK.set(r,(await sha(r)).slice(0,32));return HK.get(r)}
+// サーバーのキーに使えない文字（. # $ [ ] /）を逃がす
+const fk=k=>k.replace(/[.#$\[\]\/%]/g,c=>'%'+c.charCodeAt(0).toString(16).padStart(2,'0'));
+const unfk=k=>k.replace(/%([0-9a-f]{2})/g,(_,h)=>String.fromCharCode(parseInt(h,16)));
 const newCode=()=>{const a='abcdefghjkmnpqrstuvwxyz23456789';let s='';for(let i=0;i<6;i++)s+=a[Math.floor(Math.random()*a.length)];return s};
 const joinLink=code=>location.href.split('#')[0]+'#join='+code;
-// 盤面を部品に分ける。部品ごとに前回送った内容と比べ、変わったものだけ送る。
-function parts(){const m=new Map();R.objs.forEach(o=>m.set('o:'+o.id,JSON.stringify(o)));R.decks.forEach(d=>m.set('d:'+d.id,JSON.stringify(d)));R.chars.forEach((c,i)=>m.set('c:'+i,JSON.stringify(c)));m.set('m',JSON.stringify({title:R.title,field:R.field,grid:R.grid,bg:R.bg,fg:R.fg,scene:R.scene,seats:R.seats,bgm:R.bgm||null}));return m}
+// 盤面を部品に分ける。部品ごとに前回書いた内容と比べ、変わったものだけ書く。
+function parts(){const m=new Map();R.objs.forEach(o=>m.set('o:'+o.id,JSON.stringify(o)));R.decks.forEach(d=>m.set('d:'+d.id,JSON.stringify(d)));R.chars.forEach((c,i)=>m.set('c:'+i,JSON.stringify(c)));
+ m.set('m',JSON.stringify({title:R.title,field:R.field,grid:R.grid,bg:R.bg,fg:R.fg,scene:R.scene,seats:R.seats,bgm:R.bgm||null}));
+ m.set('x',JSON.stringify({kind:R.kind||'',scenes:R.scenes||[],order:R.objs.map(o=>o.id)}));return m}
 function diffParts(){const now=parts(),put={},del=[];now.forEach((v,k)=>{if(NET.last.get(k)!==v)put[k]=v});NET.last.forEach((v,k)=>{if(!now.has(k))del.push(k)});NET.last=now;return (Object.keys(put).length||del.length)?{put,del}:null}
+function fromParts(pv){const st={objs:[],decks:[],chars:[]};let order=null;
+ for(const [k0,v] of Object.entries(pv||{})){const k=unfk(k0),x=JSON.parse(v);
+  if(k==='m')Object.assign(st,x);else if(k==='x'){st.kind=x.kind;st.scenes=x.scenes;order=x.order}
+  else if(k[0]==='o')st.objs.push(x);else if(k[0]==='d')st.decks.push(x);else if(k[0]==='c')st.chars[+k.slice(2)]=x}
+ st.chars=st.chars.filter(Boolean);if(order)sortObjs(st.objs,order);return st}
+function sortObjs(a,order){const ix=new Map(order.map((id,i)=>[id,i]));a.sort((p,q)=>(ix.get(p.id)??1e9)-(ix.get(q.id)??1e9))}
 function applyOps(op){
- for(const [k,v] of Object.entries(op.put||{})){const x=JSON.parse(v);NET.last.set(k,v);
+ for(const [k,v] of Object.entries(op.put||{})){if(NET.last.get(k)===v)continue;const x=JSON.parse(v);NET.last.set(k,v);
   if(k==='m'){Object.assign(R,x);continue}
+  if(k==='x'){R.kind=x.kind;R.scenes=x.scenes;NET.order=x.order;continue}
   const [t,id]=[k[0],k.slice(2)];
   if(t==='o'){const o=objById(id);if(o){for(const kk of Object.keys(o))if(!(kk in x))delete o[kk];Object.assign(o,x)}else R.objs.push(x)}
-  if(t==='d'){const d=deckById(id);if(d)Object.assign(d,x);else R.decks.push(x)}
+  if(t==='d'){const d=deckById(id);if(d){for(const kk of Object.keys(d))if(!(kk in x))delete d[kk];Object.assign(d,x)}else R.decks.push(x)}
   if(t==='c')R.chars[+id]=x}
- for(const k of op.del||[]){NET.last.delete(k);const id=k.slice(2);if(k[0]==='o')R.objs=R.objs.filter(o=>o.id!==id);if(k[0]==='d')R.decks=R.decks.filter(d=>d.id!==id)}
+ for(const k of op.del||[]){if(!NET.last.has(k))continue;NET.last.delete(k);const id=k.slice(2);if(k[0]==='o')R.objs=R.objs.filter(o=>o.id!==id);if(k[0]==='d')R.decks=R.decks.filter(d=>d.id!==id)}
  refreshAfterRemote();
 }
 let refreshT=null;
 function refreshAfterRemote(){clearTimeout(refreshT);refreshT=setTimeout(()=>{if(!R||!$('vp'))return;
  if(document.querySelector('.o.drag'))return refreshAfterRemote();
- drawWorld();updHand();updTimer();updNet();syncBgm();if(sheet&&['obj','deck','hand','hcard','chars','list','online'].includes(sheet.k))renderSheet()},60)}
-function netChanged(){if(!NET.mode||!R)return;const op=diffParts();if(!op)return;
- if(NET.mode==='host')broadcast({t:'ops',op});else sendHost({t:'ops',op})}
-function netTimer(){if(!NET.mode)return;const m={t:'timer',timer:R.timer};if(NET.mode==='host')broadcast(m);else sendHost(m)}
-function broadcast(m,except){NET.conns.forEach((c,id)=>{if(id!==except&&c.open)try{c.send(m)}catch(e){}})}
-function sendHost(m){if(NET.conn&&NET.conn.open)try{NET.conn.send(m)}catch(e){}}
-function setNetStatus(s){NET.status=s;updNet()}
+ if(NET.order){sortObjs(R.objs,NET.order);NET.order=null;NET.last.set('x',parts().get('x'))}
+ save();drawWorld();updHand();updTimer();updNet();syncBgm();if(sheet&&['obj','deck','hand','hcard','chars','list','online','pickseat'].includes(sheet.k))renderSheet()},60)}
+function netChanged(){if(!NET.mode||!R||!NET.ref)return;const op=diffParts();if(!op)return;
+ const u={};for(const [k,v] of Object.entries(op.put))u['p/'+fk(k)]=v;for(const k of op.del)u['p/'+fk(k)]=null;
+ NET.ref.update(u).catch(e=>console.warn(e));syncImagesSoon()}
+function netTimer(){if(NET.ref)NET.ref.child('t').set(R.timer).catch(()=>{})}
+function setNetStatus(s){NET.status=s;updNet();if(sheet?.k==='online')renderSheet()}
 function updNet(){const b=$('netbtn');if(!b)return;if(!NET.mode){b.hidden=true;return}b.hidden=false;
  const n=Object.keys(NET.members).length,ok=NET.status==='ok',bd=b.querySelector('.bd');b.classList.toggle('off',!ok);bd.hidden=!ok;bd.textContent=n;bd.style.background=ok?'var(--green)':'';b.setAttribute('aria-label',ok?`オンライン ${n}人`:'オンライン 接続中')}
 function membersList(){return Object.values(NET.members)}
-
-// --- ホスト ---
-async function startHost(pw){
- try{await loadPeerLib()}catch(e){toast('通信の準備ができませんでした。電波を確認してください');return}
- R.online={code:R.online?.code||newCode(),pw:pw??R.online?.pw??''};changed();
- NET.mode='host';NET.code=R.online.code;NET.pw=R.online.pw;NET.members={me:{id:'me',name:seatName(ME),seat:ME,host:true}};NET.last=parts();
- setNetStatus('wait');openPeer();
-}
-function openPeer(){
- if(NET.peer)try{NET.peer.destroy()}catch(e){}
- const p=new Peer(PEER_PREFIX+NET.code);NET.peer=p;
- p.on('open',()=>{setNetStatus('ok');if(sheet?.k==='online')renderSheet()});
- p.on('connection',c=>hostConn(c));
- p.on('disconnected',()=>{if(NET.peer===p&&NET.mode==='host'){setNetStatus('wait');setTimeout(()=>{try{p.reconnect()}catch(e){}},2000)}});
- p.on('error',e=>{if(NET.peer!==p)return;
-  if(e.type==='unavailable-id'){setNetStatus('wait');setTimeout(()=>NET.mode==='host'&&NET.peer===p&&openPeer(),4000)}
-  else if(e.type==='network'||e.type==='server-error'||e.type==='socket-error'||e.type==='socket-closed'){setNetStatus('wait');setTimeout(()=>NET.mode==='host'&&NET.peer===p&&openPeer(),4000)}
-  else console.warn('peer',e.type)});
-}
-function hostConn(c){
- c.on('data',async m=>{
-  if(m.t==='hello'){
-   if(NET.pw&&m.pw!==NET.pw){c.send({t:'deny'});setTimeout(()=>c.close(),800);return}
-   NET.conns.set(c.peer,c);NET.members[c.peer]={id:c.peer,name:m.name||'ゲスト',seat:m.seat||null};
-   NET.last=parts();
-   c.send({t:'welcome',state:JSON.stringify({...R,online:null,thumb:''}),refs:allRefs(R)});
-   broadcast({t:'members',members:NET.members});updNet();toast(`${m.name||'ゲスト'}が入りました`);if(sheet?.k==='online')renderSheet();return}
-  if(!NET.conns.has(c.peer))return;
-  if(m.t==='need')sendImages(c,m.refs);
-  if(m.t==='ops'){applyOps(m.op);broadcast({t:'ops',op:m.op},c.peer);save()}
-  if(m.t==='timer'){R.timer=m.timer;updTimer();broadcast(m,c.peer);save()}
-  if(m.t==='seat'){const x=NET.members[c.peer];if(x){x.seat=m.seat;x.name=m.name||x.name;broadcast({t:'members',members:NET.members});if(sheet?.k==='online')renderSheet()}}
- });
- const bye=()=>{if(!NET.conns.has(c.peer))return;NET.conns.delete(c.peer);const nm=NET.members[c.peer]?.name;delete NET.members[c.peer];broadcast({t:'members',members:NET.members});updNet();if(nm)toast(`${nm}が抜けました`);if(sheet?.k==='online')renderSheet()};
- c.on('close',bye);c.on('error',bye);
-}
-async function sendImages(c,refs){
- for(const r of refs){const u=U(r);if(!u||!c.open)continue;
-  try{const b=await (await fetch(u)).blob();const buf=await b.arrayBuffer();
-   while(c.open&&c.dataChannel&&c.dataChannel.bufferedAmount>1<<20)await new Promise(ok=>setTimeout(ok,50));
-   c.send({t:'img',ref:r,type:b.type,buf})}catch(e){console.warn(e)}}
- if(c.open)c.send({t:'imgdone'});
+const meInfo=()=>({name:NET.mode==='host'?seatName(ME):NET.name,seat:ME||null,host:NET.mode==='host',at:firebase.database.ServerValue.TIMESTAMP});
+// サーバーの変化を受け取る
+function attach(){const ref=NET.ref,p=ref.child('p'),on=(r,ev,fn)=>{r.on(ev,fn);NET.offs.push(()=>r.off(ev,fn))};
+ const put=s=>{if(NET.ref===ref&&R)applyOps({put:{[unfk(s.key)]:s.val()}})};
+ on(p,'child_added',put);on(p,'child_changed',put);
+ on(p,'child_removed',s=>{if(NET.ref===ref&&R)applyOps({del:[unfk(s.key)]})});
+ on(ref.child('t'),'value',s=>{const v=s.val();if(v&&R&&JSON.stringify(v)!==JSON.stringify(R.timer)){R.timer=v;updTimer();if(sheet?.k==='timer')renderSheet()}});
+ NET.memInit=false;
+ on(ref.child('mem'),'value',s=>{const v=s.val()||{},prev=NET.members;NET.members={};
+  for(const [id,x] of Object.entries(v))NET.members[id]={id,name:x.name||'ゲスト',seat:x.seat||null,host:!!x.host};
+  if(NET.memInit){for(const id in NET.members)if(!prev[id]&&id!==NET.uid)toast(`${NET.members[id].name}が入りました`);for(const id in prev)if(!NET.members[id]&&id!==NET.uid)toast(`${prev[id].name}が抜けました`)}
+  NET.memInit=true;updNet();if(sheet?.k==='online'||sheet?.k==='pickseat')renderSheet()});
+ on(NET.db.ref('.info/connected'),'value',s=>{if(NET.ref!==ref)return;
+  if(s.val()){const m=ref.child('mem/'+NET.uid);m.onDisconnect().remove();m.set(meInfo());setNetStatus('ok')}else setNetStatus('wait')});
+ on(ref.child('im'),'child_added',s=>{NET.imgs.add(s.key);imgArrived(s.key,s.val())});
 }
 function stopNet(){
- NET.mode=null;clearTimeout(NET.retry);NET.conns.forEach(c=>{try{c.close()}catch(e){}});NET.conns.clear();
- if(NET.conn)try{NET.conn.close()}catch(e){};NET.conn=null;if(NET.peer)try{NET.peer.destroy()}catch(e){};NET.peer=null;NET.members={};NET.status='';updNet()}
+ NET.offs.forEach(f=>{try{f()}catch(e){}});NET.offs=[];
+ if(NET.ref&&NET.uid){const m=NET.ref.child('mem/'+NET.uid);m.onDisconnect().cancel().catch(()=>{});m.remove().catch(()=>{})}
+ NET.mode=null;NET.ref=null;NET.members={};NET.status='';NET.last=new Map();NET.imgs=new Set();NET.need=0;NET.got=0;NET.up={n:0,done:0};DLQ.length=0;updNet()}
+
+// --- 部屋を作る人 ---
+async function startHost(pw){
+ const resume=!!R.online;setNetStatus('wait');
+ try{await within(fbReady(),20000)}catch(e){toast('サーバーにつながりませんでした。電波を確認してください');return}
+ const db=NET.db;let code=R.online?.code;
+ try{
+  if(!code)for(let i=0;i<8&&!code;i++){const c=newCode();if(!(await within(db.ref('c/'+c).get(),15000)).exists())code=c}
+  pw=pw??R.online?.pw??'';R.online={code,pw};save();
+  stopNet();NET.mode='host';NET.code=code;NET.pw=pw;
+  const ref=db.ref('r/'+await roomKey(code,pw));NET.ref=ref;
+  db.ref('c/'+code).set({uid:NET.uid,at:firebase.database.ServerValue.TIMESTAMP}).catch(()=>{});
+  const [ps,ims,ts]=await within(Promise.all([ref.child('p').get(),ref.child('im').get(),ref.child('t').get()]),20000);
+  if(NET.ref!==ref)return;
+  Object.keys(ims.val()||{}).forEach(h=>NET.imgs.add(h));
+  if(resume&&ps.exists()){const st=fromParts(ps.val());Object.assign(R,st);if(ts.val())R.timer=ts.val();NET.last=parts();save();drawWorld();updHand();updTimer();syncBgm()}
+  else{const p={};parts().forEach((v,k)=>p[fk(k)]=v);NET.last=parts();await ref.update({p,t:R.timer,at:firebase.database.ServerValue.TIMESTAMP})}
+  attach();syncImages();
+ }catch(e){console.warn(e);if(NET.mode==='host'){stopNet()}toast('部屋を開けませんでした。もう一度試してください')}
+}
+// 画像をサーバーに置く（まだ置いていないものだけ）。文字にして小分けに書く。
+const b64=b=>new Promise((ok,ng)=>{const f=new FileReader();f.onload=()=>ok(String(f.result).split(',')[1]||'');f.onerror=ng;f.readAsDataURL(b)});
+let upBusy=false,upAgain=false,upT=null;
+function syncImagesSoon(){clearTimeout(upT);upT=setTimeout(syncImages,800)}
+async function syncImages(){if(!NET.ref)return;if(upBusy){upAgain=true;return}upBusy=true;const ref=NET.ref;
+ try{do{upAgain=false;const todo=[];
+  for(const r of allRefs(R)){if(!URLS.has(r))continue;const h=await hk(r);if(!NET.imgs.has(h))todo.push([r,h])}
+  if(!todo.length)break;NET.up={n:todo.length,done:0};if(sheet?.k==='online')renderSheet();
+  const one=async([r,h])=>{const b=await (await fetch(URLS.get(r))).blob(),s=await b64(b),C=400000,n=Math.max(1,Math.ceil(s.length/C)),w=[];
+   for(let i=0;i<n;i++)w.push(ref.child(`ib/${h}/${i}`).set(s.slice(i*C,(i+1)*C)));await Promise.all(w);
+   await ref.child('im/'+h).set({ref:r,type:b.type||'image/png',n});NET.imgs.add(h);NET.up.done++;if(sheet?.k==='online')renderSheet()};
+  const q=todo.slice();await Promise.all([0,1,2].map(async()=>{while(q.length&&NET.ref===ref){const j=q.shift();try{await one(j)}catch(e){console.warn(e)}}}));
+ }while(upAgain&&NET.ref===ref)}finally{upBusy=false}}
 
 // --- 入る人 ---
 const IMGDB={db:null,async open(){if(this.db)return this.db;this.db=await new Promise((ok,ng)=>{const r=indexedDB.open('madamisu-imgs',1);r.onupgradeneeded=()=>r.result.createObjectStore('imgs');r.onsuccess=()=>ok(r.result);r.onerror=()=>ng(r.error)});return this.db},
@@ -809,44 +839,32 @@ const IMGDB={db:null,async open(){if(this.db)return this.db;this.db=await new Pr
 async function joinRoom(code,pw,name){
  code=code.trim().toLowerCase().replace(/[^a-z0-9]/g,'');if(code.length<4){toast('部屋番号を入れてください');return}
  $('app').innerHTML=loading('部屋につないでいます','<br><button class="nb" data-m="leave" style="margin-top:12px;padding:0 12px">キャンセル</button>');
- try{await loadPeerLib()}catch(e){toast('通信の準備ができませんでした。電波を確認してください');home();return}
- stopNet();NET.mode='guest';NET.code=code;NET.pw=pw;NET.name=name||'ゲスト';NET.got=0;
+ const fail=msg=>{if(NET.mode==='guest'&&NET.code===code||!NET.mode){stopNet();R=null;home();toast(msg)}};
+ try{await within(fbReady(),20000)}catch(e){fail('サーバーにつながりませんでした。電波を確認してください');return}
+ stopNet();NET.mode='guest';NET.code=code;NET.pw=pw;NET.name=name||'ゲスト';
  try{localStorage.setItem('madamisu-join',JSON.stringify({code,name:NET.name}))}catch(e){}
- const p=new Peer();NET.peer=p;
- p.on('open',()=>guestConnect());
- p.on('error',e=>{if(NET.peer!==p)return;if(e.type==='peer-unavailable'){if(!R){stopNet();home();toast('部屋が見つかりません。部屋番号と、部屋を作った人がアプリを開いているか確認してください')}else retryGuest()}else if(['network','server-error','socket-error','socket-closed','disconnected'].includes(e.type))retryGuest();else console.warn('peer',e.type)});
- p.on('disconnected',()=>{if(NET.peer===p&&NET.mode==='guest')setTimeout(()=>{try{p.reconnect()}catch(e){}},2000)});
- NET.joinTimer=setTimeout(()=>{if(NET.mode==='guest'&&!R){stopNet();home();toast('つながりませんでした。もう一度試してください')}},25000);
+ const db=NET.db,ref=db.ref('r/'+await roomKey(code,pw));NET.ref=ref;
+ let ps,ts,ms;
+ try{[ps,ts,ms]=await within(Promise.all([ref.child('p').get(),ref.child('t').get(),ref.child('mem').get()]),20000)}catch(e){fail('つながりませんでした。もう一度試してください');return}
+ if(NET.ref!==ref)return;
+ if(!ps.exists()){let has=false;try{has=(await within(db.ref('c/'+code).get(),10000)).exists()}catch(e){}fail(has?'パスワードが違います':'部屋が見つかりません。部屋番号を確認してください');return}
+ R={...fromParts(ps.val()),id:'guest-'+code,timer:ts.val()||{left:0,run:false,set:0},thumb:''};NET.last=parts();
+ const need=[];for(const r of allRefs(R)){if(URLS.has(r))continue;const hit=await IMGDB.get(code+'|'+r).catch(()=>null);if(hit)URLS.set(r,URL.createObjectURL(hit));else need.push(r)}
+ if(NET.ref!==ref)return;
+ NET.need=need.length;NET.got=0;
+ const taken=new Set(Object.values(ms.val()||{}).map(x=>x.seat));ME=(R.seats.find(x=>!taken.has(x.id))||R.seats[0]).id;
+ attach();syncBgm();board();sheet={k:'pickseat'};renderSheet();updNet();
 }
-function guestConnect(){
- if(NET.mode!=='guest')return;const c=NET.peer.connect(PEER_PREFIX+NET.code,{reliable:true});NET.conn=c;
- c.on('open',()=>c.send({t:'hello',pw:NET.pw,name:NET.name,seat:R?ME:null}));
- c.on('data',m=>guestData(m));
- c.on('close',()=>{if(NET.conn===c&&NET.mode==='guest')retryGuest()});
- c.on('error',()=>{if(NET.conn===c&&NET.mode==='guest')retryGuest()});
-}
-function retryGuest(){if(NET.mode!=='guest')return;setNetStatus('wait');clearTimeout(NET.retry);NET.retry=setTimeout(()=>{if(NET.mode!=='guest')return;if(NET.peer&&NET.peer.disconnected){try{NET.peer.reconnect()}catch(e){}}if(NET.peer&&!NET.peer.disconnected)guestConnect();else retryGuest()},3000)}
-async function guestData(m){
- if(m.t==='deny'){stopNet();R=null;home();toast('パスワードが違います');return}
- if(m.t==='welcome'){clearTimeout(NET.joinTimer);const first=!R;const st=JSON.parse(m.state);
-  if(first){R={...st,id:'guest-'+NET.code};ME=null}else{const keepMe=ME;R={...st,id:R.id};ME=keepMe}
-  NET.last=parts();setNetStatus('ok');
-  const need=[];for(const r of m.refs){if(URLS.has(r))continue;const hit=await IMGDB.get(NET.code+'|'+r).catch(()=>null);if(hit){URLS.set(r,URL.createObjectURL(hit))}else need.push(r)}
-  NET.need=need.length;NET.got=0;if(need.length)NET.conn.send({t:'need',refs:need});
-  syncBgm();if(first){const taken=new Set(membersList().map(x=>x.seat));ME=(R.seats.find(x=>!taken.has(x.id))||R.seats[0]).id;board();sheet={k:'pickseat'};renderSheet()}else{drawWorld();updHand();updTimer()}
-  updNet();return}
- if(m.t==='img'){const b=new Blob([m.buf],{type:m.type||'image/png'});URLS.set(m.ref,URL.createObjectURL(b));IMGDB.put(NET.code+'|'+m.ref,b).catch(()=>{});NET.got++;refreshAfterRemote();if(sheet?.k==='pickseat')renderSheet();return}
- if(m.t==='imgdone'){NET.need=0;refreshAfterRemote();return}
- if(m.t==='ops'){applyOps(m.op);return}
- if(m.t==='timer'){R.timer=m.timer;updTimer();return}
- if(m.t==='members'){NET.members=m.members;updNet();if(sheet?.k==='online'||sheet?.k==='pickseat')renderSheet();return}
-}
-// スマホで別のアプリ（Discordなど）に切り替えて戻ってきたとき、切れていたらつなぎ直す
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible'||!NET.mode)return;
- if(NET.peer&&NET.peer.destroyed){if(NET.mode==='host')openPeer();return}
- if(NET.peer&&NET.peer.disconnected)try{NET.peer.reconnect()}catch(e){}
- if(NET.mode==='guest'&&!(NET.conn&&NET.conn.open))retryGuest()});
-function netSeat(){if(NET.mode==='guest')sendHost({t:'seat',seat:ME,name:NET.name});if(NET.mode==='host'&&NET.members.me){NET.members.me.seat=ME;NET.members.me.name=seatName(ME);broadcast({t:'members',members:NET.members})}}
+const DLQ=[];let dlRun=0;
+function imgArrived(h,meta){if(!meta||!NET.mode||URLS.has(meta.ref)||DLQ.some(x=>x.h===h))return;DLQ.push({h,meta});pump()}
+function pump(){while(dlRun<4&&DLQ.length){const j=DLQ.shift();dlRun++;dl(j).catch(e=>console.warn(e)).finally(()=>{dlRun--;pump()})}}
+async function dl({h,meta}){const ref=NET.ref;if(!ref||URLS.has(meta.ref))return;const v=(await ref.child('ib/'+h).get()).val();if(!v||NET.ref!==ref)return;
+ const s=(Array.isArray(v)?v:Object.keys(v).sort((a,b)=>a-b).map(k=>v[k])).join(''),bin=atob(s),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
+ const b=new Blob([u],{type:meta.type||'image/png'});URLS.set(meta.ref,URL.createObjectURL(b));IMGDB.put(NET.code+'|'+meta.ref,b).catch(()=>{});
+ NET.got++;refreshAfterRemote()}
+// スマホで別のアプリ（Discordなど）に切り替えて戻ってきたとき、すぐつなぎ直す
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&NET.mode&&NET.db)NET.db.goOnline()});
+function netSeat(){if(NET.ref&&NET.uid)NET.ref.child('mem/'+NET.uid).set(meInfo()).catch(()=>{})}
 
 // ===== ボタン =====
 document.addEventListener('click',e=>{
@@ -858,7 +876,7 @@ document.addEventListener('click',e=>{
  if(d.m==='leave'){stopNet();R=null;closeAll();loadSaved().then(home);return}
  if(t.id==='netbtn'){sheet={k:'online'};return renderSheet()}
  if(t.id==='joinbtn'){joinRoom($('jc').value,$('jp').value,$('jn').value.trim());return}
- if(d.go==='home'){sheet={k:'confirm',msg:NET.mode==='guest'?'部屋から出ますか？':'ホームに戻りますか？',sub:NET.mode==='guest'?'':NET.mode==='host'?'オンラインの部屋も閉じます。あとで開き直せます。':'部屋の状態は保存されます。',ok:NET.mode==='guest'?'出る':'戻る',fn:async()=>{await loadSaved();home()}};return renderSheet()}
+ if(d.go==='home'){sheet={k:'confirm',msg:NET.mode==='guest'?'部屋から出ますか？':'ホームに戻りますか？',sub:NET.mode==='guest'?'':NET.mode==='host'?'友達はそのまま遊べます。この部屋を開くと、またつながります。':'部屋の状態は保存されます。',ok:NET.mode==='guest'?'出る':'戻る',fn:async()=>{await loadSaved();home()}};return renderSheet()}
  if(t.id==='yes'){const f=sheet.fn;closeAll();f();return}
  if(d.close!==undefined){closeAll();return}
  if(d.open){resume(d.open);return}
@@ -898,7 +916,7 @@ document.addEventListener('click',e=>{
  if(d.m==='unhide'){let n=0;R.objs.forEach(o=>{if(o.hidden&&!R.decks.some(k=>k.cards.includes(o.id))){o.hidden=false;n++}});drawWorld();changed();closeAll();toast(`${n}件を戻しました`);return}
  if(d.m==='online'){sheet={k:'online'};return renderSheet()}
  if(d.m==='hoststart'){const pw=($('hpw')?.value||'').trim();R.online=null;startHost(pw).then(()=>{sheet={k:'online'};renderSheet()});return}
- if(d.m==='hoststop'){stopNet();R.online=null;changed();closeAll();toast('オンラインをやめました');return}
+ if(d.m==='hoststop'){const ref=NET.ref,code=NET.code,db=NET.db;stopNet();if(ref)ref.remove().catch(()=>{});if(db&&code)db.ref('c/'+code).remove().catch(()=>{});R.online=null;changed();closeAll();toast('オンラインをやめました');return}
  if(d.m==='share'||d.m==='copy'){const url=joinLink(NET.code),txt=`マダミス卓の部屋に入ってください\n部屋番号：${NET.code}${NET.pw?`\nパスワード：${NET.pw}`:''}\n${url}`;
   if(d.m==='share'&&navigator.share){navigator.share({title:'マダミス卓',text:txt}).catch(()=>{});return}
   (navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>toast('コピーしました')).catch(()=>toast('コピーできませんでした。部屋番号を直接伝えてください'));return}
